@@ -397,10 +397,10 @@
         <div class="field">
           <p class="ocr-note">
             <b>사진 파일을 올리면 자동으로 다 일어나요:</b><br>
-            ① <b>EXIF 자동 읽기</b> — 카메라기종·조리개·셔터스피드·ISO·노출보정·화각·촬영모드를 파일에 저장된 진짜 숫자로 정확하게 읽어요 (JPEG 원본 파일일 때만 가능).<br>
+            ① <b>EXIF 자동 읽기</b> — 카메라기종·조리개·셔터스피드·ISO·노출보정·화각·촬영모드를 파일에 저장된 진짜 숫자로 정확하게 읽어요. <b>RICOH GR로 촬영된 JPEG 원본일 때만</b> 적용돼요 — 다른 카메라/폰으로 화면을 찍은 사진이면 자동으로 건너뛰어요.<br>
             ② <b>화면 텍스트 인식(OCR)</b> — 업로드하면 바로 이어서 시작돼요. GR 앱의 Image Control/EXIF 탭 스크린샷이면 채도·색상·키·콘트라스트 등 세부 수치까지 라벨 기준으로 정확히 읽어요.<br>
-            ③ <b>GR 카메라 LCD 촬영 사진</b>이면, 아이콘 순서(펌웨어 고정)를 근거로 세부 수치를 <b>추정</b>해서 채워요 — 이렇게 채워진 항목은 <span style="color:var(--red)">빨간 점선 테두리</span>로 표시되니 GR 앱에서 꼭 한 번 대조해주세요.<br>
-            이미지는 <b>어디로도 업로드되지 않고</b> 이 브라우저 안에서만 처리돼요.
+            <b>GR 카메라 LCD를 직접 찍은 사진</b>은 F값·ISO·셔터스피드 등 <b>텍스트로 표시되는 값</b>만 읽혀요 — 채도·콘트라스트 같은 아이콘 그리드 숫자는 자동 매칭하지 않아요 (오인식 위험이 커서 껐어요). 세부 수치까지 자동으로 채우고 싶으면 GR 앱 스크린샷을 이용해주세요.<br>
+            이미지는 <b>어디로도 업로드되지 않고</b> 이 브라우저 안에서만 처리돼요. 자동 인식 결과는 항상 한 번 더 확인해주세요.
           </p>
           <input type="file" id="ocrFile" accept="image/*">
           <canvas id="ocrCanvas" style="display:none;"></canvas>
@@ -453,6 +453,7 @@
         <div class="field span2">
           <label>이펙트</label>
           <select id="effect">
+            <option value="" data-en="">— 선택 안 됨 —</option>
             <option data-en="Standard">스탠다드</option>
             <option data-en="Vivid">비비드</option>
             <option data-en="Monotone">모노톤</option>
@@ -855,16 +856,19 @@ document.getElementById('ocrFile').addEventListener('change', async (e)=>{
   try{
     const buf = await file.arrayBuffer();
     const parsed = parseJpegExif(buf);
-    const count = applyExifResults(parsed);
+    const result = applyExifResults(parsed);
     if(!parsed){
       exifStatus.className = 'ocr-status';
-      exifStatus.textContent = '이 파일에서 EXIF 정보를 찾지 못했어 (스크린샷이거나 JPEG 원본이 아닐 수 있어) — 화면 텍스트라면 아래 OCR 버튼을 눌러줘.';
-    } else if(count===0){
+      exifStatus.textContent = '이 파일에서 EXIF 정보를 찾지 못했어 (스크린샷이거나 JPEG 원본이 아닐 수 있어) — 화면 텍스트라면 아래 OCR 인식을 확인해줘.';
+    } else if(!result.isRicoh){
+      exifStatus.className = 'ocr-status';
+      exifStatus.textContent = '⚠ 이 사진은 RICOH GR로 찍힌 파일이 아닌 것 같아 (다른 카메라/폰으로 GR 화면을 찍은 사진 등) — 잘못된 값이 채워지는 걸 막기 위해 EXIF 자동입력은 건너뛰었어. 화면 텍스트는 OCR로 계속 읽을게.';
+    } else if(result.count===0){
       exifStatus.className = 'ocr-status';
       exifStatus.textContent = 'EXIF는 있는데 읽을 수 있는 촬영정보 태그가 없었어.';
     } else {
       exifStatus.className = 'ocr-status done';
-      exifStatus.textContent = `EXIF에서 ${count}개 항목 자동으로 채웠어 ✓ (채도·콘트라스트 등 세부값은 여기 안 들어있어서 OCR/직접입력 필요)`;
+      exifStatus.textContent = `EXIF에서 ${result.count}개 항목 자동으로 채웠어 ✓ (채도·콘트라스트 등 세부값은 여기 안 들어있어서 OCR/직접입력 필요)`;
     }
   }catch(err){
     console.error('EXIF parse error:', err);
@@ -1025,21 +1029,33 @@ function parseTiff(view, tiffStart){
 }
 
 function applyExifResults(parsed){
-  if(!parsed) return 0;
+  if(!parsed) return {count:0, isRicoh:false};
   const {ifd0, exif} = parsed;
   let n = 0;
   const did = (ok)=>{ if(ok) n++; };
+
+  const makeStr = (typeof ifd0[0x010F]==='string' ? ifd0[0x010F] : '') + ' ' + (typeof ifd0[0x0110]==='string' ? ifd0[0x0110] : '');
+  const isRicoh = /RICOH|PENTAX/i.test(makeStr);
 
   if(typeof ifd0[0x0110]==='string' && ifd0[0x0110].trim()){
     const model = ifd0[0x0110].trim().toUpperCase();
     const sel = document.getElementById('camera');
     const opts = Array.from(sel.options).filter(o=>o.value!=='기타').sort((a,b)=>b.value.length-a.value.length);
     let matched = false;
-    for(const opt of opts){
-      if(model.includes(opt.value.toUpperCase())){ sel.value=opt.value; matched=true; break; }
+    if(isRicoh){
+      for(const opt of opts){
+        if(model.includes(opt.value.toUpperCase())){ sel.value=opt.value; matched=true; break; }
+      }
+      if(matched){ markAuto('camera'); did(true); }
     }
-    if(matched){ markAuto('camera'); did(true); }
   }
+
+  // RICOH/PENTAX 파일이 아니면(=GR 화면을 다른 카메라/폰으로 찍은 사진) 노출값은 그 기기의
+  // EXIF일 뿐 GR 설정이 아니므로 절대 적용하지 않는다 - 여기서 종료.
+  if(!isRicoh){
+    return {count:n, isRicoh:false};
+  }
+
   if(typeof exif[0x829D]==='number'){ setField('aperture','F'+exif[0x829D].toFixed(1)); did(true); }
   if(typeof exif[0x829A]==='number' && exif[0x829A]>0){
     const et = exif[0x829A];
@@ -1090,7 +1106,7 @@ function applyExifResults(parsed){
   }
 
   render();
-  return n;
+  return {count:n, isRicoh:true};
 }
 
 function applyOcrResults(rawText, words){
@@ -1160,13 +1176,14 @@ function applyOcrResults(rawText, words){
     }
   }
 
-  // --- GR 카메라 LCD 촬영 사진: 아이콘 그리드는 텍스트 라벨이 없어서 이름으로 못 읽음.
-  // 대신 펌웨어상 아이콘 순서가 고정이라는 점에 착안해, 한 줄에 값이 3개 이상 몰려있는
-  // "그리드 행"만 골라 정해진 순서(채도→색상→키→콘트라스트→하이라이트→새도우→샤프니스→음영→명료도)로
-  // 추정 매칭한다. 확실한 라벨 매칭이 아니므로 "추정값"으로 표시하고 진하게 경고한다.
+  // --- GR 카메라 LCD 촬영 사진의 아이콘 그리드 값 추정 매칭.
+  // ⚠️ 실사용 테스트 결과, OCR이 값 하나만 놓쳐도 이후 모든 값이 밀려서 조용히 틀린 값이
+  // 채워지는 문제가 실제로 발생함(정렬은 그럴듯해 보이지만 완전히 틀림). 신뢰도가 검증되지
+  // 않아 기본적으로 꺼둠. 라벨이 있는 GR 앱 스크린샷(Image Control 탭) 방식만 사용할 것.
+  const ICON_GRID_ESTIMATION_ENABLED = false;
   const ICON_ORDER = ['saturation','hue','key','contrast','hcontrast','scontrast','sharpness','shade','clarity'];
   let estimatedCount = 0;
-  {
+  if(ICON_GRID_ESTIMATION_ENABLED){
     const gridTokens = [];
     for(const line of lines){
       const found = line.match(/([+-]?[0-4]\b|--|—)/g) || [];
@@ -1202,16 +1219,21 @@ function applyOcrResults(rawText, words){
   let m = t.match(/F\s?(\d{1,2}\.\d)/i);
   if(m) setField('aperture', 'F'+m[1]);
 
-  // 셔터스피드
-  m = t.match(/\b(\d{1,4}\/\d{1,5})\b/);
+  // 셔터스피드 - 분자가 3자리 이하인 진짜 셔터 분수만 인정 (날짜 "2026/07"이나 프레임카운터
+  // "6985/6985" 같은 4자리 숫자 조합을 셔터로 잘못 읽는 걸 방지)
+  // 셔터스피드 - 날짜(2026/07/25 같은 YYYY/MM/DD)를 먼저 제거한 뒤 찾아서
+  // "07/25" 같은 날짜 조각이 셔터 분수로 오인식되는 것을 원천 차단
+  const tForShutter = t.replace(/\d{4}\/\d{1,2}\/\d{1,2}/g, '');
+  m = tForShutter.match(/\b(\d{1,3}\/\d{1,5})\b/);
   if(m) setField('shutter', m[1]);
   else {
     m = t.match(/\b(\d{1,3})"\b/); // 슬로우셔터 (초)
     if(m) setField('shutter', m[1]+'"');
   }
 
-  // ISO
-  m = t.match(/ISO\s?(\d{2,6})/i);
+  // ISO - "ISO NR"(고감도 노이즈리덕션 아이콘 라벨) 뒤에 붙는 엉뚱한 숫자를 잡지 않도록
+  // NR이 바로 뒤에 오는 경우는 건너뛰고, 하단 상태표시줄의 진짜 "ISO200" 형태만 인정
+  m = t.match(/ISO(?!\s*NR)\s?(\d{2,6})\b/i);
   if(m) setField('iso', 'ISO'+m[1]);
 
   // 노출보정 EV
@@ -1222,32 +1244,48 @@ function applyOcrResults(rawText, words){
   m = t.match(/(\d{1,3}(\.\d)?)\s?mm/i);
   if(m) setField('focalLength', m[1]+'mm');
 
-  // 촬영모드 - 상단 영역(이미지 위쪽 40%)의 단독 대문자 토큰만 인정
+  // 촬영모드 - 상단 영역(이미지 위쪽 45%)의 단독 대문자 토큰을 우선 인정 (신뢰도 기준 완화)
   const imgHeightGuess = Math.max(...words.map(w=>w.bbox ? w.bbox.y1 : 0), 1);
   const modeMap = {P:'P (프로그램)', A:'Av (조리개 우선)', S:'Tv (셔터 우선)', M:'M (수동)', TV:'Tv (셔터 우선)', AV:'Av (조리개 우선)'};
+  let modeFound = false;
   for(const w of words){
     if(!w.bbox) continue;
     const isUpper = /^(P|A|S|M|TV|AV)$/.test(w.text);
-    if(isUpper && w.bbox.y0 < imgHeightGuess*0.4 && w.confidence>50){
+    if(isUpper && w.bbox.y0 < imgHeightGuess*0.45 && w.confidence>30){
       setField('mode', modeMap[w.text]);
+      modeFound = true;
       break;
     }
   }
+  // 위치 기반으로 못 찾았으면, 줄 단위로 "단독 P/A/S/M" 토큰이 있는지 전체 텍스트에서 한 번 더 탐색
+  // (촬영정보 박스가 살짝 잘리거나 각도 때문에 bbox 좌표가 틀어진 경우 대비)
+  if(!modeFound){
+    for(const line of lines){
+      const trimmed = line.trim();
+      const soloMatch = trimmed.match(/^(P|A|S|M|TV|AV)\b/) || trimmed.match(/\s(P|A|S|M|TV|AV)\s/);
+      if(soloMatch){
+        setField('mode', modeMap[soloMatch[1]]);
+        modeFound = true;
+        break;
+      }
+    }
+  }
 
-  // 이미지 컨트롤 (이펙트) - 알려진 GR 표기 약어로 매칭, 구체적인 것부터 우선 체크
+  // 이미지 컨트롤 (이펙트) - 알려진 GR 표기 약어로 매칭, 구체적인 것부터 우선 체크.
+  // 사진 찍은 화면 OCR은 O/0, I/1/l 혼동이 잦아서 패턴을 넉넉하게 잡음.
   const effectPatterns = [
-    [/soft\s?mono/i, '소프트 모노톤'],
-    [/hard\s?mono/i, '하드 모노톤'],
-    [/hi[\s-]?con/i, '하이컨트라스트 B&W'],
-    [/nega/i, '네거티브 필름'],
-    [/posi/i, '포지티브 필름'],
+    [/s[o0]ft\s?m[o0]n[o0]/i, '소프트 모노톤'],
+    [/hard\s?m[o0]n[o0]/i, '하드 모노톤'],
+    [/hi[\s-]?c[o0]n/i, '하이컨트라스트 B&W'],
+    [/neg[a4]/i, '네거티브 필름'],
+    [/p[o0]s[i1l!]/i, '포지티브 필름'],
     [/bleach/i, '블리치 바이패스'],
-    [/retro/i, '레트로'],
+    [/retr[o0]/i, '레트로'],
     [/hdr/i, 'HDR 톤'],
-    [/cross/i, '크로스 프로세스'],
-    [/vivid/i, '비비드'],
-    [/mono/i, '모노톤'],
-    [/std|standard/i, '스탠다드'],
+    [/cr[o0]ss/i, '크로스 프로세스'],
+    [/v[i1]v[i1]d/i, '비비드'],
+    [/m[o0]n[o0]/i, '모노톤'],
+    [/st[d]|standard/i, '스탠다드'],
   ];
   for(const [re, ko] of effectPatterns){
     if(re.test(t)){
